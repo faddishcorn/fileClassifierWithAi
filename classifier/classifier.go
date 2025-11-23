@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath" // 경로 처리를 위해 추가
 	"strings"
 
 	"github.com/google/generative-ai-go/genai"
@@ -18,7 +19,6 @@ func ClassifyFiles(apiKey, targetDir, prompt string, logChan chan string) {
 		return
 	}
 
-	// gemini 클라이언트 생성
 	ctx := context.Background()
 	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
 	if err != nil {
@@ -27,19 +27,31 @@ func ClassifyFiles(apiKey, targetDir, prompt string, logChan chan string) {
 	}
 	defer client.Close()
 
-	// generative 모델 생성
 	model := client.GenerativeModel("gemini-2.0-flash")
 
-	// Read the files and folders from the target directory
 	files, err := os.ReadDir(targetDir)
 	if err != nil {
 		logChan <- fmt.Sprintf("Failed to read directory: %v", err)
 		return
 	}
 
-	// 각 파일 및 폴더에 대해 수행
 	for _, file := range files {
-		content := fmt.Sprintf("User instruction: '%s'. File name: '%s'. Based on the instruction, what folder should this file be moved to? Respond with ONLY the folder name. If it should not be moved, respond with 'ignore'.", prompt, file.Name())
+		// 1. 파일인지 폴더인지 구분
+		itemType := "File"
+		if file.IsDir() {
+			itemType = "Folder"
+		}
+
+		// 2. 프롬프트에 타입 정보 포함 (Folder라고 명시)
+		content := fmt.Sprintf(`
+		User instruction: '%s'
+		Target Item: '%s' (Type: %s)
+		
+		Task: Based on the instruction, decide the destination folder name for this item.
+		- If it's a Folder, you can move it inside another folder.
+		- Respond with ONLY the folder name.
+		- If it should not be moved, respond with 'ignore'.
+		`, prompt, file.Name(), itemType)
 
 		resp, err := model.GenerateContent(ctx, genai.Text(content))
 		if err != nil {
@@ -56,6 +68,9 @@ func ClassifyFiles(apiKey, targetDir, prompt string, logChan chan string) {
 				}
 				folderName = strings.ReplaceAll(folderName, "\n", "")
 				folderName = strings.ReplaceAll(folderName, "\r", "")
+				// 윈도우 경로 금지 문자 제거
+				folderName = strings.ReplaceAll(folderName, "/", "")
+				folderName = strings.ReplaceAll(folderName, "\\", "")
 			}
 		}
 
@@ -64,7 +79,16 @@ func ClassifyFiles(apiKey, targetDir, prompt string, logChan chan string) {
 			continue
 		}
 
-		destDir := fmt.Sprintf("%s/%s", targetDir, folderName)
+		// 3. 자기 자신으로의 이동 방지 (image -> image 폴더 이동 막기)
+		if strings.EqualFold(file.Name(), folderName) {
+			logChan <- fmt.Sprintf("Skipping %s: Cannot move folder into itself.", file.Name())
+			continue
+		}
+
+		// 경로 생성 (filepath.Join 사용 권장)
+		destDir := filepath.Join(targetDir, folderName)
+		
+		// 대상 폴더 생성
 		if _, err := os.Stat(destDir); os.IsNotExist(err) {
 			if err := os.MkdirAll(destDir, os.ModePerm); err != nil {
 				logChan <- fmt.Sprintf("Failed to create directory %s: %v", destDir, err)
@@ -72,13 +96,16 @@ func ClassifyFiles(apiKey, targetDir, prompt string, logChan chan string) {
 			}
 		}
 
-		oldPath := fmt.Sprintf("%s/%s", targetDir, file.Name())
-		newPath := fmt.Sprintf("%s/%s", destDir, file.Name())
+		oldPath := filepath.Join(targetDir, file.Name())
+		newPath := filepath.Join(destDir, file.Name())
+
+		// 4. 이동 실행
 		if err := os.Rename(oldPath, newPath); err != nil {
+			// 폴더 이동 시 권한 문제나 사용 중인 파일 체크
 			logChan <- fmt.Sprintf("Failed to move %s to %s: %v", oldPath, newPath, err)
 			continue
 		}
 
-		logChan <- fmt.Sprintf("Moved %s to %s", oldPath, newPath)
+		logChan <- fmt.Sprintf("Moved [%s] %s to %s", itemType, file.Name(), folderName)
 	}
 }
