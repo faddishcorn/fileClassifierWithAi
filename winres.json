@@ -1,0 +1,17 @@
+{
+  "RT_GROUP_ICON": {
+    "APP": {
+      "0000": [ "Icon.png" ]
+    }
+  },
+  "RT_MANIFEST": {
+    "1": {
+      "0409": {
+        "identity": {
+          "name": "AI File Sorter",
+          "version": "1.0.0"
+        }
+      }
+    }
+  }
+}
